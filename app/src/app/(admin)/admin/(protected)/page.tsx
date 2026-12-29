@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatDateEs } from "@/lib/format";
+import { getPublishedCalendarVersion } from "@/lib/queries";
 
 export default async function AdminDashboardPage() {
   const [published, candidate, pendingPharmacies, totalPharmacies, holidayCount] =
     await Promise.all([
-      prisma.dutyCalendarVersion.findFirst({ where: { status: "published" } }),
+      getPublishedCalendarVersion(),
       prisma.dutyCalendarVersion.findFirst({
         where: { status: "candidate" },
         orderBy: { createdAt: "desc" },

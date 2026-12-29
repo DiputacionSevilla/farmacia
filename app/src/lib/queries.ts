@@ -19,6 +19,7 @@ import type {
   PharmacyWithSchedule,
 } from "./domain-types";
 import { DateTime } from "luxon";
+import { coverageOf, effectiveShifts } from "./calendar-selection";
 
 const MUNICIPALITY = "Mairena del Alcor";
 
@@ -101,30 +102,35 @@ export async function getHolidays(): Promise<HolidayInput[]> {
   }));
 }
 
-/** Versión publicada vigente del calendario de guardias, si existe. */
-export async function getPublishedCalendarVersion() {
-  return prisma.dutyCalendarVersion.findFirst({
+/**
+ * Calendario de guardias publicado, si existe: última publicación y periodo
+ * cubierto en la fecha de servicio indicada (por defecto, la de ahora).
+ */
+export async function getPublishedCalendarVersion(
+  serviceDate = getDutyContext(DateTime.now().setZone(APP_TIMEZONE)).serviceDate
+) {
+  const versions = await prisma.dutyCalendarVersion.findMany({
     where: { status: "published" },
-    orderBy: { publishedAt: "desc" },
+    select: { id: true, periodStart: true, periodEnd: true, publishedAt: true, sourceUrl: true },
   });
+  return coverageOf(versions, serviceDate);
 }
 
 export async function getDutyShiftsInRange(
   from: string,
   to: string
 ): Promise<DutyShiftInput[]> {
-  const version = await getPublishedCalendarVersion();
-  if (!version) return [];
   const shifts = await prisma.dutyShift.findMany({
     where: {
-      calendarVersionId: version.id,
+      calendarVersion: { status: "published" },
       serviceDate: {
         gte: dateOnlyToJSDate(from),
         lte: dateOnlyToJSDate(to),
       },
     },
+    include: { calendarVersion: { select: { publishedAt: true } } },
   });
-  return shifts.map((s) => ({
+  return effectiveShifts(shifts).map((s) => ({
     pharmacyId: s.pharmacyId,
     shiftType: s.shiftType,
     serviceDate: jsDateToISODate(s.serviceDate),
@@ -153,7 +159,7 @@ export async function getOpenNow(reference?: Date): Promise<OpenNowResult> {
   const [pharmacies, holidays, version] = await Promise.all([
     getActivePharmaciesWithSchedule(),
     getHolidays(),
-    getPublishedCalendarVersion(),
+    getPublishedCalendarVersion(dutyContext.serviceDate),
   ]);
 
   let dutyShifts: DutyShiftInput[] = [];

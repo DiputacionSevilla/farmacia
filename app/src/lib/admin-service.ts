@@ -15,6 +15,7 @@ import {
 } from "./pdf-parser";
 import { recordAuditEvent } from "./audit";
 import { getDutyWindow } from "./temporal-engine";
+import { effectiveShifts } from "./calendar-selection";
 
 const MAX_PDF_SIZE_BYTES = Number(
   process.env.DUTY_PDF_MAX_SIZE_MB ?? "20"
@@ -167,7 +168,7 @@ export async function discoverQuarterlySources(): Promise<QuarterCandidate[]> {
 
     const sha256 = createHash("sha256").update(buffer).digest("hex");
     const existing = await prisma.dutyCalendarVersion.findFirst({
-      where: { sourceSha256: sha256 },
+      where: { sourceSha256: sha256, status: { not: "rejected" } },
       orderBy: { createdAt: "desc" },
     });
 
@@ -182,7 +183,7 @@ export async function discoverQuarterlySources(): Promise<QuarterCandidate[]> {
       message = "No se ha podido determinar el periodo cubierto por este documento.";
     } else if (today < probe.periodStart) {
       status = "futuro";
-      message = "Periodo aún no iniciado: puede importarse como borrador sin afectar al calendario vigente.";
+      message = "Periodo aún no iniciado: puede publicarse ya; entrará en vigor en su fecha sin quitar el calendario actual.";
     } else if (today > probe.periodEnd) {
       status = "pasado";
       message = "El periodo cubierto ya ha finalizado.";
@@ -462,7 +463,7 @@ export async function regenerateDutyCalendar(
 
   const sha256 = createHash("sha256").update(buffer).digest("hex");
   const existing = await prisma.dutyCalendarVersion.findFirst({
-    where: { sourceSha256: sha256 },
+    where: { sourceSha256: sha256, status: { not: "rejected" } },
   });
   if (existing) {
     await recordAuditEvent({
@@ -604,27 +605,31 @@ export interface DiffEntry {
   after: string | null;
 }
 
-/** RF010 — compara una versión candidata con la versión publicada vigente. */
+/** RF010 — compara una candidata con lo publicado para sus mismas fechas. */
 export async function getCandidateDiff(candidateId: string): Promise<{
   candidate: Awaited<ReturnType<typeof prisma.dutyCalendarVersion.findUniqueOrThrow>>;
-  published: Awaited<ReturnType<typeof prisma.dutyCalendarVersion.findFirst>>;
   diff: DiffEntry[];
 }> {
   const candidate = await prisma.dutyCalendarVersion.findUniqueOrThrow({
     where: { id: candidateId },
     include: { shifts: { include: { pharmacy: true } } },
   });
-  const published = await prisma.dutyCalendarVersion.findFirst({
-    where: { status: "published" },
-    include: { shifts: { include: { pharmacy: true } } },
-  });
+  const published = effectiveShifts(
+    await prisma.dutyShift.findMany({
+      where: {
+        calendarVersion: { status: "published" },
+        serviceDate: { gte: candidate.periodStart, lte: candidate.periodEnd },
+      },
+      include: { pharmacy: true, calendarVersion: { select: { publishedAt: true } } },
+    })
+  );
 
   function describe(shift: { pharmacy: { displayName: string } | null; rawName: string | null; rawAddress: string | null; rawPhone: string | null }) {
     return shift.pharmacy?.displayName ?? `${shift.rawName ?? shift.rawAddress ?? "?"} (${shift.rawPhone ?? "sin teléfono"})`;
   }
 
   const beforeMap = new Map(
-    (published?.shifts ?? []).map((s) => [
+    published.map((s) => [
       `${s.serviceDate.toISOString().slice(0, 10)}|${s.shiftType}`,
       describe(s),
     ])
@@ -649,7 +654,26 @@ export async function getCandidateDiff(candidateId: string): Promise<{
     diff.push({ date, shiftType, change, before, after });
   }
 
-  return { candidate, published, diff };
+  return { candidate, diff };
+}
+
+/**
+ * Archiva las versiones publicadas cuyo periodo queda cubierto por completo
+ * por el de `next`. El resto sigue publicado, de modo que se puede cargar un
+ * trimestre por adelantado sin perder el que está en curso.
+ */
+async function archiveCoveredVersions(
+  tx: Pick<typeof prisma, "dutyCalendarVersion">,
+  next: { periodStart: Date; periodEnd: Date }
+) {
+  await tx.dutyCalendarVersion.updateMany({
+    where: {
+      status: "published",
+      periodStart: { gte: next.periodStart },
+      periodEnd: { lte: next.periodEnd },
+    },
+    data: { status: "archived" },
+  });
 }
 
 /** RF010/RN008 — publica una versión candidata en una única transacción. */
@@ -670,10 +694,7 @@ export async function publishCandidate(
   }
 
   await prisma.$transaction(async (tx) => {
-    await tx.dutyCalendarVersion.updateMany({
-      where: { status: "published" },
-      data: { status: "archived" },
-    });
+    await archiveCoveredVersions(tx, candidate);
     await tx.dutyCalendarVersion.update({
       where: { id: candidateId },
       data: {
@@ -698,14 +719,11 @@ export async function publishCandidate(
 /** RN009 — restaura una versión anterior sin reprocesar el PDF. */
 export async function restoreCalendarVersion(versionId: string, userId: string) {
   // Lanza si no existe; también sirve de comprobación de permisos implícita.
-  await prisma.dutyCalendarVersion.findUniqueOrThrow({
+  const version = await prisma.dutyCalendarVersion.findUniqueOrThrow({
     where: { id: versionId },
   });
   await prisma.$transaction(async (tx) => {
-    await tx.dutyCalendarVersion.updateMany({
-      where: { status: "published" },
-      data: { status: "archived" },
-    });
+    await archiveCoveredVersions(tx, version);
     await tx.dutyCalendarVersion.update({
       where: { id: versionId },
       data: { status: "published", publishedAt: new Date(), publishedBy: userId },
