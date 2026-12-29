@@ -3,3 +3,4 @@
 - [Decisiones de arquitectura](architecture-decisions.md) — por qué se tomaron ciertas decisiones técnicas no obvias desde el código, y bugs ya corregidos a no repetir
 - [Estado al cierre del 17-oct-2026](session-2026-10-17-status.md) — qué quedó pendiente de confirmar en el CPD y próximos pasos
 - [session-2026-10-19-widget](session-2026-10-19-widget.md) — widget /widget para OpenCms desplegado; pendiente dominio y NPM
+- [Guardias T1-2027](session-2026-12-29-guardias-t1-2027.md) — T1 publicado, T2 antes del 05-abr-2027; publicación por adelantado
