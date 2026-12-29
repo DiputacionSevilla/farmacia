@@ -81,7 +81,11 @@ const DAY_HEADER_PREFIX_RE = new RegExp(
 
 const DAY_BLOCK_RE = /^Día\s*\(/i;
 const NIGHT_BLOCK_RE = /^Noche\s*\(/i;
-const ENTRY_RE = /^(.*?)\s*\((\d[\d.]*\d)\)\s*-\s*(.*)$/;
+// El OCR a veces lee como comas los puntos de "955.740.331".
+const ENTRY_RE = /^(.*?)\s*\((\d[\d.,]*\d)\)\s*-\s*(.*)$/;
+// Rótulo gráfico junto al QR de la cabecera: el OCR puede devolverlo después
+// del último turno de la página.
+const BANNER_RE = /^FARMACIAS ABIERTAS\b/i;
 
 export type ExtractionMethod = "native" | "ocr" | "failed";
 
@@ -162,6 +166,8 @@ function parseEntry(
     s = s.slice(s.indexOf(controlCharMatch[0]) + 1);
   }
   s = s.replace(/^[^\p{L}\d]+/u, "").trim();
+  // La casilla leída por OCR como letra suelta ("o Cervantes, 17").
+  s = s.replace(/^[oOa0]\s+(?=\p{Lu})/u, "");
   let entryMunicipality = municipality;
   if (s.startsWith("El Viso del Alcor")) {
     entryMunicipality = "El Viso del Alcor";
@@ -232,7 +238,8 @@ function collectBlocks(lines: string[]): RawBlock[] {
       !DAY_HEADER_PREFIX_RE.test(lines[j + 1]) &&
       !DAY_BLOCK_RE.test(lines[j + 1]) &&
       !NIGHT_BLOCK_RE.test(lines[j + 1]) &&
-      !HEADER_RE.test(lines[j + 1])
+      !HEADER_RE.test(lines[j + 1]) &&
+      !BANNER_RE.test(lines[j + 1])
     ) {
       j++;
       entry += " " + lines[j];

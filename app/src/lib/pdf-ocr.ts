@@ -10,7 +10,7 @@
 
 import path from "node:path";
 import { createWorker, PSM, type Worker } from "tesseract.js";
-import { createCanvas } from "@napi-rs/canvas";
+import { createCanvas, type Canvas } from "@napi-rs/canvas";
 
 const RENDER_DPI = 300;
 const PDF_BASE_DPI = 72;
@@ -49,6 +49,26 @@ export interface OcrPageResult {
   confidence: number;
 }
 
+/** Luminancia por debajo de la cual un píxel se considera tinta. */
+const INK_THRESHOLD = 128;
+
+/**
+ * Pasa la página a blanco y negro puros antes del OCR. Las casillas "Día ("
+ * y "Noche (" van sobre bandas verde y morada que la binarización propia de
+ * Tesseract pierde (comprobado con el PDF T1-2027, todo en imagen: no
+ * reconocía ninguna línea "Día ("), y sin ellas no hay turnos que extraer.
+ */
+function binarize(canvas: Canvas) {
+  const ctx = canvas.getContext("2d");
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const px = image.data;
+  for (let i = 0; i < px.length; i += 4) {
+    const luminance = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    px[i] = px[i + 1] = px[i + 2] = luminance < INK_THRESHOLD ? 0 : 255;
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
 /** Renderiza y aplica OCR a una página de pdf.js (API `legacy/build/pdf.mjs`). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function ocrPdfPage(page: any): Promise<OcrPageResult> {
@@ -57,6 +77,7 @@ export async function ocrPdfPage(page: any): Promise<OcrPageResult> {
   const canvas = createCanvas(viewport.width, viewport.height);
   const ctx = canvas.getContext("2d");
   await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+  binarize(canvas);
   const png = canvas.toBuffer("image/png");
 
   const worker = await getWorker();
